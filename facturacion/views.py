@@ -21,7 +21,7 @@ from reportlab.lib.pagesizes import letter
 from reportlab.graphics.barcode import qr
 from reportlab.graphics.shapes import Drawing
 
-from .models import Factura, Cotizacion, Vehiculo, ItemCotizacion, Cliente 
+from .models import Factura, Cotizacion, Vehiculo, ItemCotizacion, Cliente, PagoFactura
 from .forms import CotizacionForm, FacturaForm, VehiculoForm, ClienteForm
 
 # ==========================================
