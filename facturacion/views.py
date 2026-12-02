@@ -1300,6 +1300,283 @@ def imprimir_factura_dolares(request, factura_id):
     p.save()
     return response
 
+@login_required
+def imprimir_recibo_cuota(request, pago_id):
+    pago = get_object_or_404(
+        PagoFactura.objects.select_related('factura__cotizacion__cliente', 'registrado_por'),
+        id=pago_id
+    )
+    factura = pago.factura
+    cotizacion = factura.cotizacion
+    cliente = cotizacion.cliente
+
+    # Cálculo histórico hasta esta cuota para preservar la trazabilidad del comprobante
+    acumulado_cuota = factura.pagos.filter(
+        numero_cuota__lte=pago.numero_cuota
+    ).aggregate(total=Sum('monto'))['total'] or Decimal('0.00')
+    saldo_restante = max((factura.total or Decimal('0.00')) - acumulado_cuota, Decimal('0.00'))
+    porcentaje_avance = int((acumulado_cuota / factura.total) * Decimal('100')) if factura.total > 0 else 0
+    porcentaje_avance = min(porcentaje_avance, 100)
+
+    numero_recibo = f"REC-{factura.numero_factura}-C{pago.numero_cuota:02d}"
+
+    response = HttpResponse(content_type='application/pdf')
+    response['Content-Disposition'] = f'inline; filename="Recibo_Pago_{numero_recibo}.pdf"'
+
+    p = canvas.Canvas(response, pagesize=letter)
+    width, height = letter
+
+    # Fondo institucional (hoja membretada)
+    ruta_fondo = os.path.join(settings.BASE_DIR, 'static', 'img', 'Plantilla_Hoja_Membretada2.png')
+    if os.path.exists(ruta_fondo):
+        p.drawImage(ruta_fondo, 0, 0, width=width, height=height, mask='auto')
+
+    COLOR_AZUL_MARINO = colors.HexColor('#273376')
+    COLOR_GRIS_OSCURO = colors.HexColor('#333333')
+    COLOR_GRIS_CLARO = colors.HexColor('#F4F6F9')
+    COLOR_VERDE = colors.HexColor('#198754')
+    COLOR_TEXTO_PIE = colors.HexColor('#3B2314')
+
+    meses = {
+        1: 'Enero', 2: 'Febrero', 3: 'Marzo', 4: 'Abril', 5: 'Mayo', 6: 'Junio',
+        7: 'Julio', 8: 'Agosto', 9: 'Septiembre', 10: 'Octubre', 11: 'Noviembre', 12: 'Diciembre'
+    }
+    f_pago = pago.fecha_pago
+    fecha_str = f"Caracas, {f_pago.day} de {meses.get(f_pago.month, '')} de {f_pago.year}"
+
+    # Fecha y Título
+    p.setFont("Helvetica-Bold", 9)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawRightString(width - 55, height - 135, fecha_str)
+
+    y_pos = height - 165
+    p.setFont("Helvetica-Bold", 13)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(55, y_pos, f"RECIBO DE PAGO DE CUOTA N°: {numero_recibo}")
+
+    # Recuadro de monto destacado a la derecha
+    p.setFillColor(COLOR_GRIS_CLARO)
+    p.setStrokeColor(COLOR_AZUL_MARINO)
+    p.setLineWidth(1)
+    p.roundRect(width - 205, y_pos - 12, 150, 26, 5, fill=1, stroke=1)
+    p.setFont("Helvetica-Bold", 8)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(width - 197, y_pos + 3, "MONTO ABONADO:")
+    p.setFont("Helvetica-Bold", 11)
+    p.setFillColor(COLOR_VERDE)
+    p.drawRightString(width - 63, y_pos - 7, fmt_moneda(pago.monto))
+
+    # Datos del Cliente
+    y_pos -= 34
+    p.setFont("Helvetica-Bold", 8.5)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(55, y_pos, "RECIBIMOS DE (DATOS DEL CLIENTE):")
+
+    y_pos -= 15
+    p.setFont("Helvetica-Bold", 8)
+    p.drawString(55, y_pos, "Razón Social:")
+    p.setFont("Helvetica", 8)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawString(120, y_pos, str(cliente.nombre_razon_social or '')[:42])
+
+    p.setFont("Helvetica-Bold", 8)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(345, y_pos, "C.I. / R.I.F.:")
+    p.setFont("Helvetica", 8)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawString(405, y_pos, f"{cliente.tipo_documento}-{cliente.identificacion}")
+
+    y_pos -= 14
+    p.setFont("Helvetica-Bold", 8)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(55, y_pos, "Dirección:")
+    p.setFont("Helvetica", 8)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawString(120, y_pos, str(cliente.direccion or 'N/A')[:42])
+
+    p.setFont("Helvetica-Bold", 8)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(345, y_pos, "Teléfono:")
+    p.setFont("Helvetica", 8)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawString(405, y_pos, str(cliente.telefono or 'N/A'))
+
+    # Referencia de Factura y Vehículo
+    y_pos -= 24
+    p.setFont("Helvetica-Bold", 8.5)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(55, y_pos, "REFERENCIA DE OPERACIÓN:")
+
+    y_pos -= 15
+    p.setFont("Helvetica-Bold", 8)
+    p.drawString(55, y_pos, "Factura N°:")
+    p.setFont("Helvetica", 8)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawString(120, y_pos, str(factura.numero_factura))
+
+    p.setFont("Helvetica-Bold", 8)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(215, y_pos, "Control N°:")
+    p.setFont("Helvetica", 8)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawString(268, y_pos, str(factura.numero_control or 'N/A'))
+
+    p.setFont("Helvetica-Bold", 8)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(365, y_pos, "Cotización:")
+    p.setFont("Helvetica", 8)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawString(420, y_pos, f"#VP-{cotizacion.id}")
+
+    item_veh = next((i.vehiculo for i in cotizacion.items.all() if i.vehiculo), None)
+    if item_veh:
+        y_pos -= 14
+        p.setFont("Helvetica-Bold", 8)
+        p.setFillColor(COLOR_AZUL_MARINO)
+        p.drawString(55, y_pos, "Vehículo:")
+        p.setFont("Helvetica", 8)
+        p.setFillColor(COLOR_GRIS_OSCURO)
+        p.drawString(
+            120,
+            y_pos,
+            f"{item_veh.marca} {item_veh.modelo} ({item_veh.anio}) | Placa: {item_veh.placa or 'S/P'} | NIV: {item_veh.serial_carroceria_niv or 'N/D'}"[:78]
+        )
+
+    # Tabla de Detalle del Abono
+    y_pos -= 28
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.rect(55, y_pos - 4, width - 110, 18, fill=1, stroke=0)
+    p.setFont("Helvetica-Bold", 8)
+    p.setFillColor(colors.white)
+    p.drawString(62, y_pos, "CUOTA")
+    p.drawString(115, y_pos, "FECHA PAGO")
+    p.drawString(195, y_pos, "MÉTODO DE PAGO")
+    p.drawString(345, y_pos, "N° REFERENCIA")
+    p.drawRightString(width - 62, y_pos, "MONTO ABONADO")
+
+    y_pos -= 20
+    p.setFont("Helvetica-Bold", 8.5)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawString(62, y_pos, f"#{pago.numero_cuota}")
+    p.setFont("Helvetica", 8.5)
+    p.drawString(115, y_pos, pago.fecha_pago.strftime('%d/%m/%Y'))
+    p.drawString(195, y_pos, pago.get_metodo_pago_display()[:26])
+    p.drawString(345, y_pos, str(pago.referencia or 'N/A')[:22])
+    p.setFont("Helvetica-Bold", 8.5)
+    p.drawRightString(width - 62, y_pos, fmt_moneda(pago.monto))
+
+    y_pos -= 10
+    p.setStrokeColor(COLOR_AZUL_MARINO)
+    p.setLineWidth(0.8)
+    p.line(55, y_pos, width - 55, y_pos)
+
+    if pago.observacion:
+        y_pos -= 16
+        p.setFont("Helvetica-Bold", 8)
+        p.setFillColor(COLOR_AZUL_MARINO)
+        p.drawString(55, y_pos, "Concepto / Observación:")
+        p.setFont("Helvetica", 8)
+        p.setFillColor(COLOR_GRIS_OSCURO)
+        p.drawString(158, y_pos, str(pago.observacion)[:75])
+
+    # Resumen de Estado de Cuenta
+    y_pos -= 28
+    p.setFillColor(COLOR_GRIS_CLARO)
+    p.setStrokeColor(colors.HexColor('#D0D7E2'))
+    p.setLineWidth(0.7)
+    p.roundRect(300, y_pos - 56, width - 355, 68, 6, fill=1, stroke=1)
+
+    p.setFont("Helvetica-Bold", 8.5)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(312, y_pos - 4, "TOTAL FACTURA:")
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawRightString(width - 65, y_pos - 4, fmt_moneda(factura.total))
+
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(312, y_pos - 20, f"ACUMULADO PAGADO ({porcentaje_avance}%):")
+    p.setFillColor(COLOR_VERDE)
+    p.drawRightString(width - 65, y_pos - 20, fmt_moneda(acumulado_cuota))
+
+    p.setStrokeColor(COLOR_AZUL_MARINO)
+    p.line(312, y_pos - 28, width - 65, y_pos - 28)
+
+    p.setFont("Helvetica-Bold", 9.5)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(312, y_pos - 44, "SALDO PENDIENTE:")
+    p.setFillColor(colors.HexColor('#A70336') if saldo_restante > 0 else COLOR_VERDE)
+    p.drawRightString(width - 65, y_pos - 44, fmt_moneda(saldo_restante))
+
+    # Nota administrativa a la izquierda del cuadro de resumen
+    p.setFont("Helvetica-Bold", 7.5)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawString(55, y_pos - 4, "NOTA ADMINISTRATIVA:")
+    p.setFont("Helvetica", 7)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawString(55, y_pos - 16, "Este comprobante acredita el abono parcial o total")
+    p.drawString(55, y_pos - 26, "aplicado a la factura indicada, sujeto a verificación")
+    p.drawString(55, y_pos - 36, "bancaria por la Gerencia de Administración.")
+    if saldo_restante == 0:
+        p.setFont("Helvetica-Bold", 7.5)
+        p.setFillColor(COLOR_VERDE)
+        p.drawString(55, y_pos - 50, "ESTATUS: FACTURA LIQUIDADA AL 100% (SOLVENTE)")
+
+    # Firmas
+    y_firmas = 190
+    p.setStrokeColor(COLOR_AZUL_MARINO)
+    p.setLineWidth(0.6)
+    p.line(85, y_firmas, 245, y_firmas)
+    p.line(365, y_firmas, 525, y_firmas)
+
+    registrador = pago.registrado_por.username.title() if pago.registrado_por else "Gerencia de Administración"
+    p.setFont("Helvetica-Bold", 7.5)
+    p.setFillColor(COLOR_AZUL_MARINO)
+    p.drawCentredString(165, y_firmas + 6, "REGISTRADO POR:")
+    p.drawCentredString(445, y_firmas + 6, "CONFORME CLIENTE:")
+    p.setFont("Helvetica-Bold", 8)
+    p.setFillColor(COLOR_GRIS_OSCURO)
+    p.drawCentredString(165, y_firmas - 12, registrador)
+    p.drawCentredString(445, y_firmas - 12, str(cliente.nombre_razon_social or '')[:30])
+    p.setFont("Helvetica", 7)
+    p.drawCentredString(165, y_firmas - 21, "Gerencia de Administración - EMVEPRO")
+    p.drawCentredString(445, y_firmas - 21, f"{cliente.tipo_documento}-{cliente.identificacion}")
+
+    # Código QR y Pie de Página Institucional
+    qr_texto = (
+        f"EMVEPRO C.A. | RIF: G-20010522-4\n"
+        f"Recibo: {numero_recibo}\n"
+        f"Factura: {factura.numero_factura}\n"
+        f"Cuota: #{pago.numero_cuota} | Monto: {fmt_moneda(pago.monto)}\n"
+        f"Ref: {pago.referencia or 'N/A'}"
+    )
+    qr_widget = qr.QrCodeWidget(qr_texto)
+    qr_widget.barLevel = 'M'
+    qr_widget.barFillColor = COLOR_TEXTO_PIE
+    bounds = qr_widget.getBounds()
+    size_qr = 52
+    d = Drawing(
+        size_qr, size_qr,
+        transform=[size_qr / (bounds[2] - bounds[0]), 0, 0, size_qr / (bounds[3] - bounds[1]), 0, 0]
+    )
+    d.add(qr_widget)
+    d.drawOn(p, 68, 70)
+
+    p.setFont("Helvetica-BoldOblique", 6.5)
+    p.setFillColor(COLOR_TEXTO_PIE)
+    p.drawCentredString(68 + (size_qr / 2), 63, "emvepro.gob.ve")
+
+    x_text = 142
+    p.setFont("Helvetica-Bold", 8)
+    p.drawString(x_text, 112, "Tel: +58 212 802 8300 | +58 412 619 8651")
+    p.setFont("Helvetica-Oblique", 7.5)
+    p.drawString(x_text, 98, "@somosvenezuelaproductiva")
+    p.setFont("Helvetica-Oblique", 6.5)
+    p.drawString(x_text, 84, "Final Av. Panteón, Diagonal al Panteón Nacional")
+    p.drawString(x_text, 74, "Caracas 1010, Distrito Capital - R.B. Venezuela")
+
+    p.showPage()
+    p.save()
+    return response
+
 
 # ==========================================
 # CERTIFICADO DE ORIGEN
