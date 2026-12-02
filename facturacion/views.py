@@ -155,7 +155,6 @@ def cuotas_por_cliente(request):
             Q(numero_factura__icontains=query)
         )
 
-    # Agrupar facturas y cuotas por cliente
     clientes_map = {}
     for fac in facturas:
         cliente = fac.cotizacion.cliente
@@ -166,24 +165,27 @@ def cuotas_por_cliente(request):
                 'total_facturado': Decimal('0.00'),
                 'total_pagado': Decimal('0.00'),
                 'saldo_pendiente': Decimal('0.00'),
-                'cantidad_cuotas': 0,
             }
 
         pagado = fac.total_pagado
         saldo = fac.saldo_pendiente
         item_veh = next((i.vehiculo for i in fac.cotizacion.items.all() if i.vehiculo), None)
+        cronograma = fac.generar_cronograma()
+        cuotas_pagadas = sum(1 for c in cronograma if c['tipo_pago'] == 'CUOTA' and c['estado'] == 'PAGADA')
+        cuotas_vencidas = sum(1 for c in cronograma if c['estado'] == 'VENCIDA')
 
         clientes_map[cliente.id]['facturas'].append({
             'factura': fac,
             'vehiculo': item_veh,
-            'pagos': list(fac.pagos.all()),
+            'cronograma': cronograma,
+            'cuotas_pagadas': cuotas_pagadas,
+            'cuotas_vencidas': cuotas_vencidas,
             'total_pagado': pagado,
             'saldo_pendiente': saldo,
         })
         clientes_map[cliente.id]['total_facturado'] += fac.total or Decimal('0.00')
         clientes_map[cliente.id]['total_pagado'] += pagado
         clientes_map[cliente.id]['saldo_pendiente'] += saldo
-        clientes_map[cliente.id]['cantidad_cuotas'] += fac.pagos.count()
 
     resumen_clientes = []
     for data in clientes_map.values():
@@ -198,7 +200,6 @@ def cuotas_por_cliente(request):
 
         resumen_clientes.append(data)
 
-    # Ordenar: primero los que tienen mayor saldo pendiente
     resumen_clientes.sort(key=lambda x: x['saldo_pendiente'], reverse=True)
 
     return render(request, 'facturacion/cuotas_por_cliente.html', {
@@ -207,6 +208,110 @@ def cuotas_por_cliente(request):
         'filtro': filtro,
         'metodos_pago': PagoFactura.METODOS_PAGO,
     })
+
+
+@login_required
+@requiere_rol(ROLES_FINANZAS)
+def configurar_plan_cuotas(request, factura_id):
+    factura = get_object_or_404(Factura, id=factura_id)
+    if request.method == 'POST':
+        try:
+            inicial_str = request.POST.get('monto_inicial', '0').replace(',', '.').strip()
+            monto_inicial = Decimal(inicial_str) if inicial_str else Decimal('0.00')
+            cantidad_cuotas = int(request.POST.get('cantidad_cuotas', 48))
+            fecha_primera = request.POST.get('fecha_primera_cuota') or None
+
+            if monto_inicial < 0 or monto_inicial > factura.total:
+                messages.error(request, 'El monto inicial no puede ser negativo ni mayor al total de la factura.')
+                return redirect(request.META.get('HTTP_REFERER', 'cuotas_por_cliente'))
+
+            if cantidad_cuotas < 1 or cantidad_cuotas > 120:
+                messages.error(request, 'La cantidad de cuotas debe estar entre 1 y 120.')
+                return redirect(request.META.get('HTTP_REFERER', 'cuotas_por_cliente'))
+
+            factura.monto_inicial = monto_inicial
+            factura.cantidad_cuotas = cantidad_cuotas
+            factura.fecha_primera_cuota = fecha_primera
+            factura.save(update_fields=['monto_inicial', 'cantidad_cuotas', 'fecha_primera_cuota'])
+            messages.success(request, f'Plan de financiamiento actualizado para la factura {factura.numero_factura} ({cantidad_cuotas} cuotas).')
+        except Exception as e:
+            messages.error(request, f'Error al actualizar el plan de cuotas: {e}')
+
+    return redirect(request.META.get('HTTP_REFERER', 'cuotas_por_cliente'))
+
+
+@login_required
+@requiere_rol(ROLES_FINANZAS)
+def registrar_cuota_factura(request, factura_id):
+    factura = get_object_or_404(Factura, id=factura_id)
+    destino = request.META.get('HTTP_REFERER', 'estado_financiero')
+
+    if factura.estado_pago == 'ANULADA':
+        messages.error(request, 'No se pueden registrar cuotas en una factura anulada.')
+        return redirect(destino)
+
+    if request.method == 'POST':
+        try:
+            monto_str = request.POST.get('monto', '0').replace(',', '.').strip()
+            monto = Decimal(monto_str)
+        except Exception:
+            messages.error(request, 'El monto ingresado no es válido.')
+            return redirect(destino)
+
+        if monto <= 0:
+            messages.error(request, 'El monto debe ser mayor a cero.')
+            return redirect(destino)
+
+        saldo = factura.saldo_pendiente
+        if monto > saldo:
+            messages.error(
+                request,
+                f'El monto ({fmt_moneda(monto)}) supera el saldo pendiente ({fmt_moneda(saldo)}).'
+            )
+            return redirect(destino)
+
+        tipo_pago = request.POST.get('tipo_pago', 'CUOTA')
+        numero_cuota_post = request.POST.get('numero_cuota', '').strip()
+        fecha_pago = request.POST.get('fecha_pago') or timezone.now().date()
+        metodo_pago = request.POST.get('metodo_pago', 'TRANSFERENCIA')
+        referencia = request.POST.get('referencia', '').strip()
+        observacion = request.POST.get('observacion', '').strip()
+
+        with transaction.atomic():
+            if tipo_pago == 'INICIAL':
+                num_cuota = 0
+                if factura.monto_inicial == Decimal('0.00'):
+                    factura.monto_inicial = monto
+                    factura.save(update_fields=['monto_inicial'])
+                etiqueta = 'Pago Inicial'
+            else:
+                if numero_cuota_post.isdigit() and int(numero_cuota_post) > 0:
+                    num_cuota = int(numero_cuota_post)
+                else:
+                    ultimo = factura.pagos.filter(tipo_pago='CUOTA').order_by('-numero_cuota').first()
+                    num_cuota = (ultimo.numero_cuota + 1) if ultimo else 1
+                etiqueta = f'Cuota #{num_cuota}'
+
+            PagoFactura.objects.create(
+                factura=factura,
+                tipo_pago=tipo_pago,
+                numero_cuota=num_cuota,
+                fecha_pago=fecha_pago,
+                monto=monto,
+                metodo_pago=metodo_pago,
+                referencia=referencia,
+                observacion=observacion,
+                registrado_por=request.user,
+            )
+            factura.recalcular_estado_pago()
+
+        messages.success(
+            request,
+            f'{etiqueta} registrado en la factura {factura.numero_factura}. '
+            f'Avance actual: {factura.porcentaje_pago}%.'
+        )
+
+    return redirect(destino)
     
 # ==========================================
 # GESTIÓN DE CLIENTES
