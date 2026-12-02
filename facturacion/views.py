@@ -101,23 +101,39 @@ def dashboard(request):
 
 @login_required
 def estado_financiero(request):
-    total_facturado = Factura.objects.aggregate(Sum('total'))['total__sum'] or Decimal('0.00')
-    total_base = Factura.objects.aggregate(Sum('base_imponible'))['base_imponible__sum'] or Decimal('0.00')
-    total_iva = Factura.objects.aggregate(Sum('impuesto_iva'))['impuesto_iva__sum'] or Decimal('0.00')
-    total_exento = Factura.objects.aggregate(Sum('monto_exento'))['monto_exento__sum'] or Decimal('0.00')
-    facturas = Factura.objects.select_related('cotizacion__cliente').order_by('-fecha_emision')
+    facturas_activas = Factura.objects.exclude(estado_pago='ANULADA')
+
+    total_facturado = facturas_activas.aggregate(Sum('total'))['total__sum'] or Decimal('0.00')
+    total_base = facturas_activas.aggregate(Sum('base_imponible'))['base_imponible__sum'] or Decimal('0.00')
+    total_iva = facturas_activas.aggregate(Sum('impuesto_iva'))['impuesto_iva__sum'] or Decimal('0.00')
+    total_exento = facturas_activas.aggregate(Sum('monto_exento'))['monto_exento__sum'] or Decimal('0.00')
+
+    total_cobrado = PagoFactura.objects.exclude(
+        factura__estado_pago='ANULADA'
+    ).aggregate(Sum('monto'))['monto__sum'] or Decimal('0.00')
+    total_por_cobrar = max(total_facturado - total_cobrado, Decimal('0.00'))
+
+    facturas = Factura.objects.select_related(
+        'cotizacion__cliente'
+    ).prefetch_related(
+        'pagos__registrado_por'
+    ).order_by('-fecha_emision', '-numero_factura')
+
     cotizaciones_pendientes = Cotizacion.objects.exclude(estado__in=['F', 'A'])
     monto_pendiente = cotizaciones_pendientes.aggregate(Sum('total'))['total__sum'] or Decimal('0.00')
+
     return render(request, 'facturacion/estado_financiero.html', {
         'total_facturado': total_facturado,
+        'total_cobrado': total_cobrado,
+        'total_por_cobrar': total_por_cobrar,
         'total_base': total_base,
         'total_iva': total_iva,
         'total_exento': total_exento,
         'monto_pendiente': monto_pendiente,
         'facturas': facturas,
         'cotizaciones_pendientes': cotizaciones_pendientes,
+        'metodos_pago': PagoFactura.METODOS_PAGO,
     })
-
 # ==========================================
 # GESTIÓN DE CLIENTES
 # ==========================================
@@ -693,6 +709,105 @@ def actualizar_pago_factura(request, factura_id):
         return redirect('historial_facturas')
     return redirect('estado_financiero')
 
+@login_required
+@requiere_rol(ROLES_FINANZAS)
+def registrar_cuota_factura(request, factura_id):
+    factura = get_object_or_404(Factura, id=factura_id)
+
+    if factura.estado_pago == 'ANULADA':
+        messages.error(request, 'No se pueden registrar cuotas en una factura anulada.')
+        return redirect('estado_financiero')
+
+    if request.method == 'POST':
+        try:
+            monto_str = request.POST.get('monto', '0').replace(',', '.').strip()
+            monto = Decimal(monto_str)
+        except Exception:
+            messages.error(request, 'El monto ingresado no es válido.')
+            return redirect('estado_financiero')
+
+        if monto <= 0:
+            messages.error(request, 'El monto de la cuota debe ser mayor a cero.')
+            return redirect('estado_financiero')
+
+        saldo = factura.saldo_pendiente
+        if monto > saldo:
+            messages.error(
+                request,
+                f'El monto ({fmt_moneda(monto)}) supera el saldo pendiente ({fmt_moneda(saldo)}).'
+            )
+            return redirect('estado_financiero')
+
+        fecha_pago = request.POST.get('fecha_pago') or timezone.now().date()
+        metodo_pago = request.POST.get('metodo_pago', 'TRANSFERENCIA')
+        referencia = request.POST.get('referencia', '').strip()
+        observacion = request.POST.get('observacion', '').strip()
+
+        with transaction.atomic():
+            ultimo = factura.pagos.order_by('-numero_cuota').first()
+            siguiente_cuota = (ultimo.numero_cuota + 1) if ultimo else 1
+
+            PagoFactura.objects.create(
+                factura=factura,
+                numero_cuota=siguiente_cuota,
+                fecha_pago=fecha_pago,
+                monto=monto,
+                metodo_pago=metodo_pago,
+                referencia=referencia,
+                observacion=observacion,
+                registrado_por=request.user,
+            )
+            factura.recalcular_estado_pago()
+
+        messages.success(
+            request,
+            f'Cuota #{siguiente_cuota} registrada en la factura {factura.numero_factura}. '
+            f'Estatus: {factura.get_estado_pago_display()} ({factura.porcentaje_pago}%).'
+        )
+
+    return redirect('estado_financiero')
+
+
+@login_required
+@requiere_rol(['Gerencia y Presidencia'])
+def eliminar_cuota_factura(request, pago_id):
+    pago = get_object_or_404(PagoFactura, id=pago_id)
+    factura = pago.factura
+    if request.method == 'POST':
+        with transaction.atomic():
+            num = pago.numero_cuota
+            pago.delete()
+            factura.recalcular_estado_pago()
+        messages.warning(request, f'Cuota #{num} eliminada de la factura {factura.numero_factura}. Saldo recalculado.')
+    return redirect('estado_financiero')
+
+
+@login_required
+@requiere_rol(ROLES_FINANZAS)
+def anular_factura(request, factura_id):
+    factura = get_object_or_404(Factura, id=factura_id)
+    if request.method == 'POST':
+        with transaction.atomic():
+            factura.estado_pago = 'ANULADA'
+            factura.porcentaje_pago = 0
+            factura.base_imponible = Decimal('0.00')
+            factura.impuesto_iva = Decimal('0.00')
+            factura.monto_exento = Decimal('0.00')
+            factura.total = Decimal('0.00')
+            factura.save()
+
+            for item in factura.cotizacion.items.all():
+                if item.vehiculo:
+                    item.vehiculo.estado = 'Disponible'
+                    item.vehiculo.save()
+
+            cotizacion = factura.cotizacion
+            cotizacion.estado = 'P'
+            cotizacion.save()
+
+        messages.success(request, f'Factura {factura.numero_factura} anulada y vehículos liberados al inventario.')
+    return redirect('estado_financiero')
+    
 @login_required
 def historial_facturas(request):
     query = request.GET.get('q')
