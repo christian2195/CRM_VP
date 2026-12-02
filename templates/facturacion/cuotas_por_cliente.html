@@ -3,28 +3,34 @@
 
 {% block content %}
 <style>
-    .cuota-pill {
-        min-width: 145px;
-        border-radius: 1rem;
+    .cuota-card {
+        border-radius: 0.9rem;
+        padding: 0.75rem;
         transition: transform 0.15s ease, box-shadow 0.15s ease;
+        height: 100%;
     }
-    .cuota-pill:hover {
+    .cuota-card:hover {
         transform: translateY(-2px);
         box-shadow: 0 6px 14px rgba(39, 51, 118, 0.08);
     }
     .cuota-pagada {
         background-color: rgba(25, 135, 84, 0.08);
-        border: 1px solid rgba(25, 135, 84, 0.3);
+        border: 1px solid rgba(25, 135, 84, 0.35);
+    }
+    .cuota-vencida {
+        background-color: rgba(167, 3, 54, 0.06);
+        border: 1px solid rgba(167, 3, 54, 0.35);
+    }
+    .cuota-proxima {
+        background-color: rgba(255, 201, 7, 0.14);
+        border: 1.5px solid #d9a406;
     }
     .cuota-pendiente {
-        background-color: rgba(255, 201, 7, 0.12);
-        border: 1.5px dashed #d9a406;
+        background-color: #ffffff;
+        border: 1px dashed #cbd5e1;
     }
-    .cuota-connector {
-        width: 22px;
-        height: 2px;
-        background-color: #cbd5e1;
-        flex-shrink: 0;
+    .cuota-inicial-destacada {
+        border-width: 2px !important;
     }
 </style>
 
@@ -32,9 +38,9 @@
 <div class="row mb-4 align-items-center">
     <div class="col-md-8">
         <h2 class="fw-bold text-dark mb-0">
-            <i class="fa-solid fa-wallet text-primary me-2"></i>Cuotas por Cliente
+            <i class="fa-solid fa-wallet text-primary me-2"></i>Plan de Cuotas por Cliente (Inicial + 48 Meses)
         </h2>
-        <p class="text-muted mt-1 mb-0">Seguimiento visual de planes de pago, abonos realizados y saldos pendientes por cliente.</p>
+        <p class="text-muted mt-1 mb-0">Control de pago inicial, cronograma de 48 cuotas mensuales y fechas estimadas de cobro.</p>
     </div>
     <div class="col-md-4 text-md-end mt-3 mt-md-0">
         <a href="{% url 'estado_financiero' %}" class="btn btn-outline-primary fw-bold rounded-pill px-4">
@@ -66,7 +72,7 @@
     </div>
 </div>
 
-<!-- Tarjetas de Clientes (Estilo Cashea) -->
+<!-- Tarjetas de Clientes -->
 <div class="row g-4">
     {% for item in resumen_clientes %}
     <div class="col-12">
@@ -87,7 +93,6 @@
                         </div>
                     </div>
 
-                    <!-- Mini KPIs del Cliente -->
                     <div class="col-lg-5">
                         <div class="row text-center g-2">
                             <div class="col-4">
@@ -109,7 +114,6 @@
                         </div>
                     </div>
 
-                    <!-- Estatus Global -->
                     <div class="col-lg-2 text-lg-end">
                         {% if item.saldo_pendiente == 0 %}
                             <span class="badge bg-success bg-opacity-10 text-success border border-success-subtle rounded-pill px-3 py-2">
@@ -124,65 +128,111 @@
                 </div>
             </div>
 
-            <!-- Facturas y Línea de Tiempo de Cuotas -->
+            <!-- Facturas y Cronograma de 48 Cuotas -->
             <div class="card-body p-4 bg-light bg-opacity-50">
                 {% for f in item.facturas %}
-                <div class="bg-white rounded-4 border p-3 {% if not forloop.last %}mb-3{% endif %}">
+                <div class="bg-white rounded-4 border p-3 {% if not forloop.last %}mb-4{% endif %}">
+                    <!-- Barra superior de la factura -->
                     <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 pb-2 border-bottom gap-2">
-                        <div>
-                            <span class="badge bg-primary rounded-pill me-2 font-monospace">Factura {{ f.factura.numero_factura }}</span>
+                        <div class="d-flex flex-wrap align-items-center gap-2">
+                            <span class="badge bg-primary rounded-pill font-monospace">Factura {{ f.factura.numero_factura }}</span>
                             {% if f.vehiculo %}
                                 <span class="fw-semibold text-dark small">
                                     <i class="fa-solid fa-car text-secondary me-1"></i>{{ f.vehiculo.marca }} {{ f.vehiculo.modelo }} ({{ f.vehiculo.anio }})
                                 </span>
                             {% endif %}
+                            <span class="badge bg-light text-dark border rounded-pill">
+                                {{ f.cuotas_pagadas }} / {{ f.factura.cantidad_cuotas }} cuotas pagadas
+                            </span>
+                            {% if f.cuotas_vencidas > 0 %}
+                                <span class="badge bg-danger bg-opacity-10 text-danger border border-danger-subtle rounded-pill">
+                                    <i class="fa-solid fa-triangle-exclamation me-1"></i>{{ f.cuotas_vencidas }} vencida{{ f.cuotas_vencidas|pluralize:"s" }}
+                                </span>
+                            {% endif %}
                         </div>
-                        <div class="small text-muted">
-                            Emitida: <strong>{{ f.factura.fecha_emision|date:"d/m/Y" }}</strong> &bull;
-                            Total: <strong class="font-monospace text-dark">{{ f.factura.total|floatformat:"2g" }}</strong>
+
+                        <div class="d-flex align-items-center gap-2">
+                            {% if request.user.is_superuser or 'Administracion' in request.user.groups.all|stringformat:"s" or 'Gerencia' in request.user.groups.all|stringformat:"s" %}
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-secondary rounded-pill px-3 fw-semibold"
+                                    onclick="abrirConfigPlan(
+                                        '{% url 'configurar_plan_cuotas' f.factura.id %}',
+                                        '{{ f.factura.numero_factura }}',
+                                        '{{ f.factura.monto_inicial|unlocalize }}',
+                                        '{{ f.factura.cantidad_cuotas }}',
+                                        '{{ f.factura.fecha_primera_cuota|date:'Y-m-d' }}',
+                                        '{{ f.factura.total|unlocalize }}'
+                                    )">
+                                <i class="fa-solid fa-sliders me-1"></i>Configurar Inicial / Plazo
+                            </button>
+                            {% endif %}
                         </div>
                     </div>
 
-                    <!-- Stepper Horizontal de Cuotas (Estilo Cashea) -->
-                    <div class="d-flex align-items-center flex-nowrap overflow-auto pb-2 gap-1">
-                        {% for pago in f.pagos %}
-                            <div class="cuota-pill cuota-pagada p-3 flex-shrink-0">
-                                <div class="d-flex justify-content-between align-items-center mb-1">
-                                    <span class="badge bg-success rounded-pill" style="font-size: 0.7rem;">
-                                        <i class="fa-solid fa-check me-1"></i>Cuota #{{ pago.numero_cuota }}
-                                    </span>
-                                    <a href="{% url 'imprimir_recibo_cuota' pago.id %}" target="_blank" class="text-danger" title="Imprimir Recibo PDF">
-                                        <i class="fa-solid fa-file-pdf"></i>
-                                    </a>
-                                </div>
-                                <div class="fw-bold font-monospace text-success fs-6">{{ pago.monto|floatformat:"2g" }}</div>
-                                <small class="text-muted d-block" style="font-size: 0.72rem;">
-                                    {{ pago.fecha_pago|date:"d/m/Y" }} &bull; {{ pago.get_metodo_pago_display|truncatechars:13 }}
-                                </small>
-                            </div>
-                            {% if not forloop.last or f.saldo_pendiente > 0 %}
-                                <div class="cuota-connector"></div>
-                            {% endif %}
-                        {% endfor %}
+                    <!-- Leyenda rápida -->
+                    <div class="d-flex flex-wrap gap-3 small text-muted mb-3">
+                        <span><i class="fa-solid fa-circle text-success me-1"></i>Pagada</span>
+                        <span><i class="fa-solid fa-circle text-warning me-1"></i>Próxima</span>
+                        <span><i class="fa-solid fa-circle text-danger me-1"></i>Vencida</span>
+                        <span><i class="fa-regular fa-circle text-secondary me-1"></i>Pendiente</span>
+                    </div>
 
-                        <!-- Tarjeta de Saldo Pendiente / Siguiente Cuota -->
-                        {% if f.saldo_pendiente > 0 %}
-                            <div class="cuota-pill cuota-pendiente p-3 flex-shrink-0">
+                    <!-- Grilla de Inicial + 48 Cuotas Mensuales -->
+                    <div class="row g-2" style="max-height: 440px; overflow-y: auto; padding-right: 4px;">
+                        {% for c in f.cronograma %}
+                        <div class="col-6 col-sm-4 col-md-3 col-lg-2">
+                            <div class="cuota-card {% if c.tipo_pago == 'INICIAL' %}cuota-inicial-destacada{% endif %} {% if c.estado == 'PAGADA' %}cuota-pagada{% elif c.estado == 'VENCIDA' %}cuota-vencida{% elif c.estado == 'PROXIMA' %}cuota-proxima{% else %}cuota-pendiente{% endif %}">
                                 <div class="d-flex justify-content-between align-items-center mb-1">
-                                    <span class="badge bg-warning text-dark rounded-pill" style="font-size: 0.7rem;">
-                                        <i class="fa-solid fa-hourglass-half me-1"></i>Por Cobrar
+                                    <span class="badge rounded-pill {% if c.estado == 'PAGADA' %}bg-success{% elif c.estado == 'VENCIDA' %}bg-danger{% elif c.estado == 'PROXIMA' %}bg-warning text-dark{% else %}bg-secondary bg-opacity-25 text-dark{% endif %}" style="font-size: 0.68rem;">
+                                        {% if c.estado == 'PAGADA' %}<i class="fa-solid fa-check me-1"></i>{% endif %}{{ c.etiqueta }}
                                     </span>
+                                    {% if c.pago %}
+                                        <a href="{% url 'imprimir_recibo_cuota' c.pago.id %}" target="_blank" class="text-danger" title="Descargar Recibo PDF">
+                                            <i class="fa-solid fa-file-pdf"></i>
+                                        </a>
+                                    {% endif %}
                                 </div>
-                                <div class="fw-bold font-monospace text-danger fs-6">{{ f.saldo_pendiente|floatformat:"2g" }}</div>
-                                {% if request.user.is_superuser or 'Administracion' in request.user.groups.all|stringformat:"s" or 'Gerencia' in request.user.groups.all|stringformat:"s" %}
-                                    <button type="button" class="btn btn-primary btn-sm rounded-pill w-100 mt-2 py-0 fw-bold" style="font-size: 0.75rem;" data-bs-toggle="modal" data-bs-target="#modalAbonoRapido{{ f.factura.id }}">
-                                        <i class="fa-solid fa-plus me-1"></i>Abonar Cuota
+
+                                <!-- Monto -->
+                                <div class="fw-bold font-monospace {% if c.estado == 'PAGADA' %}text-success{% elif c.estado == 'VENCIDA' %}text-danger{% else %}text-dark{% endif %}" style="font-size: 0.92rem;">
+                                    {% if c.pago %}
+                                        {{ c.pago.monto|floatformat:"2g" }}
+                                    {% else %}
+                                        {{ c.monto_estimado|floatformat:"2g" }}
+                                    {% endif %}
+                                </div>
+
+                                <!-- Fecha estimada o fecha pagada -->
+                                <div class="text-muted mt-1" style="font-size: 0.7rem;">
+                                    {% if c.pago %}
+                                        <i class="fa-solid fa-calendar-check text-success me-1"></i>Pagado: {{ c.pago.fecha_pago|date:"d/m/Y" }}
+                                    {% else %}
+                                        <i class="fa-regular fa-calendar me-1"></i>Est.: {{ c.fecha_estimada|date:"d/m/Y" }}
+                                    {% endif %}
+                                </div>
+
+                                <!-- Botón Pagar si aún no está pagada y hay saldo -->
+                                {% if not c.pago and f.saldo_pendiente > 0 %}
+                                    {% if request.user.is_superuser or 'Administracion' in request.user.groups.all|stringformat:"s" or 'Gerencia' in request.user.groups.all|stringformat:"s" %}
+                                    <button type="button"
+                                            class="btn btn-sm {% if c.tipo_pago == 'INICIAL' or c.estado == 'PROXIMA' %}btn-primary{% elif c.estado == 'VENCIDA' %}btn-danger{% else %}btn-outline-primary{% endif %} rounded-pill w-100 mt-2 py-0 fw-bold"
+                                            style="font-size: 0.72rem;"
+                                            onclick="abrirModalPago(
+                                                '{% url 'registrar_cuota_factura' f.factura.id %}',
+                                                '{{ f.factura.numero_factura }}',
+                                                '{{ c.tipo_pago }}',
+                                                '{{ c.numero_cuota }}',
+                                                '{{ c.etiqueta }}',
+                                                '{{ c.monto_estimado|unlocalize }}',
+                                                '{{ f.saldo_pendiente|unlocalize }}'
+                                            )">
+                                        <i class="fa-solid fa-dollar-sign me-1"></i>Registrar
                                     </button>
-                                {% else %}
-                                    <small class="text-muted d-block mt-1" style="font-size: 0.72rem;">Pendiente</small>
+                                    {% endif %}
                                 {% endif %}
                             </div>
-                        {% endif %}
+                        </div>
+                        {% endfor %}
                     </div>
                 </div>
                 {% endfor %}
@@ -200,68 +250,123 @@
     {% endfor %}
 </div>
 
-<!-- Modales de Abono Rápido (fuera de las tarjetas) -->
-{% for item in resumen_clientes %}
-    {% for f in item.facturas %}
-        {% if f.saldo_pendiente > 0 %}
-        <div class="modal fade" id="modalAbonoRapido{{ f.factura.id }}" tabindex="-1" aria-hidden="true">
-            <div class="modal-dialog modal-dialog-centered">
-                <div class="modal-content border-0 shadow-lg rounded-4">
-                    <div class="modal-header bg-primary text-white border-0 rounded-top-4">
-                        <h5 class="modal-title fw-bold">
-                            <i class="fa-solid fa-plus-circle me-2"></i>Abonar — Factura {{ f.factura.numero_factura }}
-                        </h5>
-                        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                    </div>
-                    <form action="{% url 'registrar_cuota_factura' f.factura.id %}" method="POST">
-                        {% csrf_token %}
-                        <div class="modal-body p-4">
-                            <div class="d-flex justify-content-between align-items-center bg-light p-3 rounded-3 border mb-3">
-                                <div>
-                                    <small class="text-muted d-block">Saldo Pendiente</small>
-                                    <span class="fw-bold font-monospace text-danger fs-5">{{ f.saldo_pendiente|floatformat:"2g" }}</span>
-                                </div>
-                                <button type="button" class="btn btn-sm btn-outline-success rounded-pill px-3 fw-bold" onclick="document.getElementById('montoRapido{{ f.factura.id }}').value='{{ f.saldo_pendiente|unlocalize }}'">
-                                    Liquidar Todo
-                                </button>
-                            </div>
-
-                            <div class="row g-3">
-                                <div class="col-6">
-                                    <label class="form-label small fw-bold text-secondary">Monto</label>
-                                    <input type="number" step="0.01" min="0.01" max="{{ f.saldo_pendiente|unlocalize }}" name="monto" id="montoRapido{{ f.factura.id }}" class="form-control font-monospace fw-bold" placeholder="0.00" required>
-                                </div>
-                                <div class="col-6">
-                                    <label class="form-label small fw-bold text-secondary">Fecha</label>
-                                    <input type="date" name="fecha_pago" class="form-control" value="{% now 'Y-m-d' %}" required>
-                                </div>
-                                <div class="col-6">
-                                    <label class="form-label small fw-bold text-secondary">Método</label>
-                                    <select name="metodo_pago" class="form-select">
-                                        {% for clave, etiqueta in metodos_pago %}
-                                            <option value="{{ clave }}">{{ etiqueta }}</option>
-                                        {% endfor %}
-                                    </select>
-                                </div>
-                                <div class="col-6">
-                                    <label class="form-label small fw-bold text-secondary">Referencia</label>
-                                    <input type="text" name="referencia" class="form-control" placeholder="Ej: 00458912">
-                                </div>
-                                <div class="col-12">
-                                    <label class="form-label small fw-bold text-secondary">Observación</label>
-                                    <input type="text" name="observacion" class="form-control" placeholder="Opcional">
-                                </div>
-                            </div>
-                        </div>
-                        <div class="modal-footer border-0 bg-light rounded-bottom-4">
-                            <button type="button" class="btn btn-secondary btn-sm rounded-pill px-4" data-bs-dismiss="modal">Cancelar</button>
-                            <button type="submit" class="btn btn-primary btn-sm rounded-pill px-4 fw-bold">Guardar Cuota</button>
-                        </div>
-                    </form>
-                </div>
+<!-- Modal Único Reutilizable: Registrar Inicial o Cuota #1..#48 -->
+<div class="modal fade" id="modalRegistrarCuota" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow-lg rounded-4">
+            <div class="modal-header bg-primary text-white border-0 rounded-top-4">
+                <h5 class="modal-title fw-bold" id="tituloModalPago">Registrar Pago</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
+            <form id="formRegistrarCuota" method="POST">
+                {% csrf_token %}
+                <input type="hidden" name="tipo_pago" id="inputTipoPago" value="CUOTA">
+                <input type="hidden" name="numero_cuota" id="inputNumeroCuota" value="">
+
+                <div class="modal-body p-4">
+                    <div class="alert alert-light border d-flex justify-content-between align-items-center mb-3 py-2">
+                        <span class="small text-muted">Saldo Pendiente Factura:</span>
+                        <span class="fw-bold font-monospace text-danger" id="labelSaldoPendiente">0.00</span>
+                    </div>
+
+                    <div class="row g-3">
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-secondary">Monto a Registrar</label>
+                            <input type="number" step="0.01" min="0.01" name="monto" id="inputMontoPago" class="form-control font-monospace fw-bold" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-secondary">Fecha de Pago</label>
+                            <input type="date" name="fecha_pago" class="form-control" value="{% now 'Y-m-d' %}" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-secondary">Método de Pago</label>
+                            <select name="metodo_pago" class="form-select">
+                                {% for clave, etiqueta in metodos_pago %}
+                                    <option value="{{ clave }}">{{ etiqueta }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-secondary">N° Referencia</label>
+                            <input type="text" name="referencia" class="form-control" placeholder="Ej: 00458912">
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label small fw-bold text-secondary">Observación</label>
+                            <input type="text" name="observacion" id="inputObsPago" class="form-control" placeholder="Opcional">
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer border-0 bg-light rounded-bottom-4">
+                    <button type="button" class="btn btn-secondary btn-sm rounded-pill px-4" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="submit" class="btn btn-primary btn-sm rounded-pill px-4 fw-bold">Guardar Pago</button>
+                </div>
+            </form>
         </div>
-        {% endif %}
-    {% endfor %}
-{% endfor %}
+    </div>
+</div>
+
+<!-- Modal Único Reutilizable: Configurar Inicial y Plazo (48 cuotas) -->
+<div class="modal fade" id="modalConfigPlan" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow-lg rounded-4">
+            <div class="modal-header bg-primary text-white border-0 rounded-top-4">
+                <h5 class="modal-title fw-bold" id="tituloConfigPlan">Configurar Plan de Cuotas</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <form id="formConfigPlan" method="POST">
+                {% csrf_token %}
+                <div class="modal-body p-4">
+                    <div class="mb-3">
+                        <label class="form-label small fw-bold text-secondary">Monto Inicial Pactado</label>
+                        <input type="number" step="0.01" min="0" name="monto_inicial" id="cfgMontoInicial" class="form-control font-monospace fw-bold" required>
+                        <small class="text-muted">El saldo restante se dividirá automáticamente entre las cuotas mensuales.</small>
+                    </div>
+                    <div class="row g-3">
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-secondary">Cantidad de Cuotas</label>
+                            <input type="number" min="1" max="120" name="cantidad_cuotas" id="cfgCantidadCuotas" class="form-control font-monospace fw-bold" value="48" required>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-secondary">Fecha Est. 1ra Cuota</label>
+                            <input type="date" name="fecha_primera_cuota" id="cfgFechaPrimera" class="form-control">
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer border-0 bg-light rounded-bottom-4">
+                    <button type="button" class="btn btn-secondary btn-sm rounded-pill px-4" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="submit" class="btn btn-primary btn-sm rounded-pill px-4 fw-bold">Actualizar Cronograma</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+    function abrirModalPago(actionUrl, numFactura, tipoPago, numCuota, etiqueta, montoSugerido, saldoPendiente) {
+        document.getElementById('formRegistrarCuota').action = actionUrl;
+        document.getElementById('tituloModalPago').innerText = etiqueta + ' — Factura ' + numFactura;
+        document.getElementById('inputTipoPago').value = tipoPago;
+        document.getElementById('inputNumeroCuota').value = numCuota;
+        document.getElementById('labelSaldoPendiente').innerText = parseFloat(saldoPendiente).toLocaleString('es-VE', { minimumFractionDigits: 2 });
+
+        const inputMonto = document.getElementById('inputMontoPago');
+        inputMonto.max = saldoPendiente;
+        inputMonto.value = parseFloat(montoSugerido) > 0 ? montoSugerido : '';
+        document.getElementById('inputObsPago').value = tipoPago === 'INICIAL' ? 'Pago Inicial' : 'Pago ' + etiqueta;
+
+        new bootstrap.Modal(document.getElementById('modalRegistrarCuota')).show();
+    }
+
+    function abrirConfigPlan(actionUrl, numFactura, montoInicial, cantCuotas, fechaPrimera, totalFactura) {
+        document.getElementById('formConfigPlan').action = actionUrl;
+        document.getElementById('tituloConfigPlan').innerText = 'Plan de Cuotas — Factura ' + numFactura;
+        const inputIni = document.getElementById('cfgMontoInicial');
+        inputIni.value = montoInicial;
+        inputIni.max = totalFactura;
+        document.getElementById('cfgCantidadCuotas').value = cantCuotas || 48;
+        document.getElementById('cfgFechaPrimera').value = fechaPrimera || '';
+
+        new bootstrap.Modal(document.getElementById('modalConfigPlan')).show();
+    }
+</script>
 {% endblock %}
