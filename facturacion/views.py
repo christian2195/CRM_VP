@@ -134,6 +134,80 @@ def estado_financiero(request):
         'cotizaciones_pendientes': cotizaciones_pendientes,
         'metodos_pago': PagoFactura.METODOS_PAGO,
     })
+
+@login_required
+def cuotas_por_cliente(request):
+    query = request.GET.get('q', '').strip()
+    filtro = request.GET.get('filtro', 'todos')
+
+    facturas = Factura.objects.exclude(
+        estado_pago='ANULADA'
+    ).select_related(
+        'cotizacion__cliente'
+    ).prefetch_related(
+        'pagos', 'cotizacion__items__vehiculo'
+    ).order_by('-fecha_emision')
+
+    if query:
+        facturas = facturas.filter(
+            Q(cotizacion__cliente__nombre_razon_social__icontains=query) |
+            Q(cotizacion__cliente__identificacion__icontains=query) |
+            Q(numero_factura__icontains=query)
+        )
+
+    # Agrupar facturas y cuotas por cliente
+    clientes_map = {}
+    for fac in facturas:
+        cliente = fac.cotizacion.cliente
+        if cliente.id not in clientes_map:
+            clientes_map[cliente.id] = {
+                'cliente': cliente,
+                'facturas': [],
+                'total_facturado': Decimal('0.00'),
+                'total_pagado': Decimal('0.00'),
+                'saldo_pendiente': Decimal('0.00'),
+                'cantidad_cuotas': 0,
+            }
+
+        pagado = fac.total_pagado
+        saldo = fac.saldo_pendiente
+        item_veh = next((i.vehiculo for i in fac.cotizacion.items.all() if i.vehiculo), None)
+
+        clientes_map[cliente.id]['facturas'].append({
+            'factura': fac,
+            'vehiculo': item_veh,
+            'pagos': list(fac.pagos.all()),
+            'total_pagado': pagado,
+            'saldo_pendiente': saldo,
+        })
+        clientes_map[cliente.id]['total_facturado'] += fac.total or Decimal('0.00')
+        clientes_map[cliente.id]['total_pagado'] += pagado
+        clientes_map[cliente.id]['saldo_pendiente'] += saldo
+        clientes_map[cliente.id]['cantidad_cuotas'] += fac.pagos.count()
+
+    resumen_clientes = []
+    for data in clientes_map.values():
+        total = data['total_facturado']
+        data['porcentaje'] = int((data['total_pagado'] / total) * Decimal('100')) if total > 0 else 0
+        data['porcentaje'] = min(data['porcentaje'], 100)
+
+        if filtro == 'pendientes' and data['saldo_pendiente'] <= 0:
+            continue
+        if filtro == 'solventes' and data['saldo_pendiente'] > 0:
+            continue
+
+        resumen_clientes.append(data)
+
+    # Ordenar: primero los que tienen mayor saldo pendiente
+    resumen_clientes.sort(key=lambda x: x['saldo_pendiente'], reverse=True)
+
+    return render(request, 'facturacion/cuotas_por_cliente.html', {
+        'resumen_clientes': resumen_clientes,
+        'query': query,
+        'filtro': filtro,
+        'metodos_pago': PagoFactura.METODOS_PAGO,
+    })
+    
 # ==========================================
 # GESTIÓN DE CLIENTES
 # ==========================================
