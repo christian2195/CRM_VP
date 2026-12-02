@@ -232,7 +232,7 @@ class Factura(models.Model):
         Devuelve el plan completo: Pago Inicial + N cuotas mensuales (48 por defecto)
         con fechas estimadas, montos y cruce contra los pagos reales registrados.
         """
-        hoy = timezone.localdate()
+        hoy = date.today()
         total = self.total or Decimal('0.00')
         num_cuotas = self.cantidad_cuotas or 48
         pagos_reales = list(self.pagos.all())
