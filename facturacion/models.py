@@ -1,7 +1,10 @@
+import calendar
+from datetime import date
+from decimal import Decimal
+
 from django.contrib.auth.models import User
 from django.db import models
 from django.db.models import Sum
-from decimal import Decimal
 from django.utils import timezone
 
 
@@ -154,6 +157,23 @@ class Factura(models.Model):
     estado_pago = models.CharField(max_length=20, choices=ESTADOS_PAGO, default='PENDIENTE')
     porcentaje_pago = models.IntegerField(default=0)
 
+    # --- Configuración del Plan de Financiamiento ---
+    monto_inicial = models.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        verbose_name="Monto Inicial Pactado"
+    )
+    cantidad_cuotas = models.PositiveIntegerField(
+        default=48,
+        verbose_name="Cantidad de Cuotas Mensuales"
+    )
+    fecha_primera_cuota = models.DateField(
+        blank=True,
+        null=True,
+        verbose_name="Fecha Estimada 1ra Cuota"
+    )
+
     # Totales congelados
     monto_exento = models.DecimalField(max_digits=15, decimal_places=2)
     base_imponible = models.DecimalField(max_digits=15, decimal_places=2)
@@ -199,6 +219,98 @@ class Factura(models.Model):
 
         self.save(update_fields=['porcentaje_pago', 'estado_pago'])
 
+    @staticmethod
+    def _sumar_meses(fecha_base, meses):
+        mes_total = (fecha_base.month - 1) + meses
+        anio = fecha_base.year + (mes_total // 12)
+        mes = (mes_total % 12) + 1
+        dia = min(fecha_base.day, calendar.monthrange(anio, mes)[1])
+        return date(anio, mes, dia)
+
+    def generar_cronograma(self):
+        """
+        Devuelve el plan completo: Pago Inicial + N cuotas mensuales (48 por defecto)
+        con fechas estimadas, montos y cruce contra los pagos reales registrados.
+        """
+        hoy = timezone.localdate()
+        total = self.total or Decimal('0.00')
+        num_cuotas = self.cantidad_cuotas or 48
+        pagos_reales = list(self.pagos.all())
+
+        pago_inicial = next(
+            (p for p in pagos_reales if p.tipo_pago == 'INICIAL' or p.numero_cuota == 0),
+            None
+        )
+        pagos_cuotas = {
+            p.numero_cuota: p for p in pagos_reales
+            if p.tipo_pago == 'CUOTA' and p.numero_cuota > 0
+        }
+
+        inicial_pactada = self.monto_inicial or Decimal('0.00')
+        if pago_inicial and inicial_pactada == Decimal('0.00'):
+            inicial_pactada = pago_inicial.monto
+
+        saldo_financiar = max(total - inicial_pactada, Decimal('0.00'))
+        cuota_base = (saldo_financiar / Decimal(num_cuotas)).quantize(Decimal('0.01')) if num_cuotas > 0 else Decimal('0.00')
+
+        cronograma = []
+        proxima_marcada = False
+
+        # 1. Tarjeta de Inicial
+        fecha_ini = self.fecha_emision
+        if pago_inicial:
+            estado_ini = 'PAGADA'
+        elif fecha_ini < hoy:
+            estado_ini = 'VENCIDA'
+        else:
+            estado_ini = 'PROXIMA'
+            proxima_marcada = True
+
+        cronograma.append({
+            'tipo_pago': 'INICIAL',
+            'numero_cuota': 0,
+            'etiqueta': 'Inicial',
+            'fecha_estimada': fecha_ini,
+            'monto_estimado': inicial_pactada,
+            'pago': pago_inicial,
+            'estado': estado_ini,
+        })
+
+        # 2. Las N cuotas mensuales (48 por defecto)
+        fecha_inicio = self.fecha_primera_cuota or self._sumar_meses(self.fecha_emision, 1)
+        acumulado_cuotas = Decimal('0.00')
+
+        for i in range(1, num_cuotas + 1):
+            fecha_est = self._sumar_meses(fecha_inicio, i - 1)
+            if i == num_cuotas:
+                monto_est = max(saldo_financiar - acumulado_cuotas, Decimal('0.00'))
+            else:
+                monto_est = cuota_base
+                acumulado_cuotas += cuota_base
+
+            pago_real = pagos_cuotas.get(i)
+            if pago_real:
+                estado = 'PAGADA'
+            elif fecha_est < hoy:
+                estado = 'VENCIDA'
+            elif not proxima_marcada:
+                estado = 'PROXIMA'
+                proxima_marcada = True
+            else:
+                estado = 'PENDIENTE'
+
+            cronograma.append({
+                'tipo_pago': 'CUOTA',
+                'numero_cuota': i,
+                'etiqueta': f'Cuota #{i}',
+                'fecha_estimada': fecha_est,
+                'monto_estimado': monto_est,
+                'pago': pago_real,
+                'estado': estado,
+            })
+
+        return cronograma
+
     def save(self, *args, **kwargs):
         if self._state.adding:
             self.cotizacion.estado = 'F'
@@ -216,6 +328,11 @@ class Factura(models.Model):
 
 
 class PagoFactura(models.Model):
+    TIPOS_PAGO = [
+        ('INICIAL', 'Pago Inicial'),
+        ('CUOTA', 'Cuota Mensual'),
+    ]
+
     METODOS_PAGO = [
         ('TRANSFERENCIA', 'Transferencia Bancaria'),
         ('PAGO_MOVIL', 'Pago Móvil'),
@@ -226,6 +343,12 @@ class PagoFactura(models.Model):
     ]
 
     factura = models.ForeignKey(Factura, on_delete=models.CASCADE, related_name='pagos')
+    tipo_pago = models.CharField(
+        max_length=15,
+        choices=TIPOS_PAGO,
+        default='CUOTA',
+        verbose_name="Tipo de Pago"
+    )
     numero_cuota = models.PositiveIntegerField(default=1, verbose_name="N° de Cuota")
     fecha_pago = models.DateField(default=timezone.now, verbose_name="Fecha de Pago")
     monto = models.DecimalField(max_digits=15, decimal_places=2, verbose_name="Monto Abonado")
@@ -241,6 +364,6 @@ class PagoFactura(models.Model):
         verbose_name_plural = "Cuotas / Pagos de Facturas"
 
     def __str__(self):
-        return f"Cuota #{self.numero_cuota} - Factura {self.factura.numero_factura} ({self.monto})"
-
+        etiqueta = "Pago Inicial" if self.tipo_pago == 'INICIAL' else f"Cuota #{self.numero_cuota}"
+        return f"{etiqueta} - Factura {self.factura.numero_factura} ({self.monto})"
 
