@@ -32,4 +32,5 @@ urlpatterns = [
     path('factura/<int:factura_id>/registrar-cuota/', views.registrar_cuota_factura, name='registrar_cuota_factura'),
     path('factura/cuota/<int:pago_id>/eliminar/', views.eliminar_cuota_factura, name='eliminar_cuota_factura'),
     path('factura/<int:factura_id>/anular/', views.anular_factura, name='anular_factura'),
+    path('factura/cuota/<int:pago_id>/recibo/', views.imprimir_recibo_cuota, name='imprimir_recibo_cuota'),
 ]
