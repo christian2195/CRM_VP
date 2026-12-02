@@ -29,4 +29,7 @@ urlpatterns = [
     path('facturacion/imprimir-institucional-sin-sap/<int:factura_id>/', views.imprimir_factura_institucional_sin_sap, name='imprimir_factura_institucional_sin_sap'),
     path('sistema/respaldo-full/', views.descargar_respaldo_db, name='descargar_respaldo_db'),
     path('sistema/restaurar-full/', views.subir_respaldo_db, name='subir_respaldo_db'),
+    path('factura/<int:factura_id>/registrar-cuota/', views.registrar_cuota_factura, name='registrar_cuota_factura'),
+    path('factura/cuota/<int:pago_id>/eliminar/', views.eliminar_cuota_factura, name='eliminar_cuota_factura'),
+    path('factura/<int:factura_id>/anular/', views.anular_factura, name='anular_factura'),
 ]
